@@ -42,12 +42,18 @@ class AccountWidget:
 
     def build(self) -> ft.Control:
         """Возвращает кнопку-аватар с меню аккаунта."""
-        return self._build_button()
+        self._popup = self._build_button()
+        return self._popup
 
     def refresh(self):
-        """Перестраивает кнопку под текущего пользователя."""
-        self._button = self._build_button()
-        return self._button
+        """Обновляет кнопку под текущего пользователя, не пересоздавая её в дереве."""
+        if getattr(self, "_popup", None) is None:
+            return self.build()
+        fresh = self._build_button()
+        self._popup.content = fresh.content
+        self._popup.items = fresh.items
+        self._popup.tooltip = fresh.tooltip
+        return self._popup
 
     # ---------- Построение ----------
 
@@ -137,7 +143,7 @@ class AccountWidget:
             ),
             actions=[
                 ft.TextButton("Отмена", on_click=lambda _: self.page.close(dlg)),
-                ft.ElevatedButton("Войти", icon=ft.icons.LOGIN, on_click=lambda _: self._on_login_submit(dlg)),
+                ft.ElevatedButton("Войти", icon=ft.icons.LOGIN, on_click=lambda _: self._on_login_submit(dlg=dlg)),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
@@ -170,6 +176,11 @@ class AccountWidget:
                 uid = firebase_client.sign_in_with_nickname(email, password)
             if uid:
                 favorites.load()
+                try:
+                    from src.core.wishlist import wishlist
+                    wishlist.load()
+                except Exception:
+                    pass
             self._login_progress.visible = False
             if uid:
                 self._login_status_text.value = "Успешный вход!"
@@ -210,7 +221,7 @@ class AccountWidget:
                 ft.TextButton("Отмена", on_click=lambda _: self.page.close(dlg)),
                 ft.ElevatedButton(
                     "Зарегистрироваться", icon=ft.icons.APP_REGISTRATION,
-                    on_click=lambda _: self._on_register_submit(dlg),
+                    on_click=lambda _: self._on_register_submit(dlg=dlg),
                 ),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
@@ -226,6 +237,12 @@ class AccountWidget:
 
         if not nickname or not password:
             self._register_status_text.value = "Введите ник и пароль"
+            self._register_status_text.color = ft.colors.ERROR
+            self.page.update()
+            return
+        from src.core.firebase_client import is_valid_nickname
+        if not is_valid_nickname(nickname):
+            self._register_status_text.value = "Ник: 2–32 символа (буквы, цифры, пробел, _ . -)"
             self._register_status_text.color = ft.colors.ERROR
             self.page.update()
             return
@@ -263,8 +280,10 @@ class AccountWidget:
     def _on_logout(self, e=None):
         from src.core.favorites import favorites
         from src.core.firebase_client import firebase_client
+        from src.core.wishlist import wishlist
         firebase_client.sign_out()
         favorites.load()
+        wishlist.load()
         self._notify("Выход выполнен", "Вы вышли из аккаунта", "info")
         self._after_change()
 

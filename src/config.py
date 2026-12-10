@@ -38,6 +38,18 @@ def _load_env_file():
 
 _load_env_file()
 
+# Значения, вшитые в сборку CI (src/build_env.py генерируется при сборке и не
+# хранится в git). Нужны, потому что переменные окружения CI не попадают в EXE
+# сами по себе: os.environ читается уже на машине пользователя.
+try:
+    from src.build_env import BUILD_ENV as _BUILD_ENV
+except Exception:  # локальная разработка: файла нет, работаем через .env
+    _BUILD_ENV = {}
+
+for _key, _value in (_BUILD_ENV or {}).items():
+    if _value and not os.environ.get(_key):
+        os.environ[_key] = str(_value)
+
 # API сервер — URL деплоя на Render
 API_BASE_URL = os.environ.get("API_BASE_URL", "https://nurbooks-api.onrender.com")
 # Ключ API сервера (NURBOOKS_API_KEY на Render). Держите в .env!
@@ -47,7 +59,7 @@ API_KEY = os.environ.get("NURBOOKS_API_KEY", "")
 ADMIN_API_KEY = os.environ.get("NURBOOKS_ADMIN_KEY", "")
 
 APP_NAME = "NurBooks"
-APP_VERSION = "1.5.0  Beta"
+APP_VERSION = os.environ.get("NURBOOKS_APP_VERSION") or "1.5.0 Beta"
 APP_DESCRIPTION = "Электронная исламская библиотека от NurApps."
 DEVELOPERS = ["Salikh Suyundikov", "Daniyal Kislicky"]
 TESTERS = ["Mukhammad Odilov"]

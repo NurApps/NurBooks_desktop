@@ -78,6 +78,7 @@ class PDFReaderPage:
         self._search_match_index = 0
         self._search_query = ""
         self._search_is_loading = False
+        self._search_generation = 0
 
         self.search_field = ft.TextField(
             hint_text="Поиск по тексту...",
@@ -438,7 +439,8 @@ class PDFReaderPage:
                     paths.append(os.path.join(dl_dir, f))
 
         # Проект
-        base = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        from src.config import BASE_PATH
+        base = BASE_PATH
         for folder in ["saved_books", "pdfs"]:
             p = os.path.join(base, folder)
             if os.path.exists(p):
@@ -718,7 +720,10 @@ class PDFReaderPage:
     def _jump_to_page(self, e):
         """Переход на указанную страницу"""
         try:
-            page = int(self.page_input.value)
+            raw = (self.page_input.value or "").strip()
+            if not raw:
+                raise ValueError("empty page number")
+            page = int(raw)
             if page < 1 or page > self.total_pages:
                 self.page.snack_bar = ft.SnackBar(
                     content=ft.Text(f"Страницы {page} нет. Введите от 1 до {self.total_pages}"),
@@ -730,7 +735,7 @@ class PDFReaderPage:
             self._set_nav_busy(True)
             threading.Thread(target=self._show_page, args=(page - 1,), daemon=True).start()
             self._request_preload()
-        except ValueError:
+        except (TypeError, ValueError):
             self.page_input.value = str(self.current_page + 1)
             self.page.update()
 
@@ -750,38 +755,52 @@ class PDFReaderPage:
 
     def _do_search(self, e=None):
         q = self.search_field.value.strip() if self.search_field.value else ""
-        if not q or self._search_is_loading:
-            if not q:
-                self._search_results = []
-                self.search_match_label.value = ""
-                self.page.update()
+        if not q:
+            self._search_generation += 1
+            self._search_results = []
+            self._search_is_loading = False
+            self.search_match_label.value = ""
+            self.page.update()
             return
 
+        # Новый запрос отменяет старый: воркер проверяет поколение перед записью.
+        self._search_generation += 1
+        generation = self._search_generation
         self._search_query = q.lower()
         self._search_is_loading = True
         self.search_match_label.value = "Поиск..."
         self.page.update()
 
-        threading.Thread(target=self._search_worker, daemon=True).start()
+        threading.Thread(
+            target=self._search_worker,
+            args=(self._search_query, generation),
+            daemon=True,
+        ).start()
 
-    def _search_worker(self):
+    def _search_worker(self, query: str, generation: int):
         results = []
         if not self.pdf_doc:
-            self._search_is_loading = False
+            if generation == self._search_generation:
+                self._search_is_loading = False
             return
 
         for pg in range(self.total_pages):
+            if generation != self._search_generation:
+                return  # запрос устарел
             try:
                 page = self.pdf_doc[pg]
                 text_method = getattr(page, 'get_text', None) or getattr(page, 'getText', None)
                 if not text_method:
                     continue
                 text = text_method("text") or ""
-                if self._search_query in text.lower():
-                    found = page.search_for(self._search_query, hit_max=50)
+                if query in text.lower():
+                    found = page.search_for(query, hit_max=50)
                     results.append((pg, found))
             except Exception:
                 continue
+
+        if generation != self._search_generation:
+            return  # пока искали, запрос сменился или поиск закрыли
 
         self._search_results = results
         self._search_match_index = 0
@@ -825,6 +844,7 @@ class PDFReaderPage:
 
     def _close_search(self, e=None):
         self.search_panel.visible = False
+        self._search_generation += 1
         self._search_results = []
         self._search_query = ""
         self._search_is_loading = False

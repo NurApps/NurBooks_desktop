@@ -73,6 +73,7 @@ class LibrariesPage:
     def _on_back(self, e=None):
         if self._current_lib is not None:
             self._current_lib = None
+            self._current_rating = {}
             self._rebuild_list_view()
             return
         if self.on_back:
@@ -173,6 +174,7 @@ class LibrariesPage:
                     self._notify("Ошибка", "Библиотека не найдена", "error")
                     return
                 self._current_lib = lib
+                self._current_rating = {}
                 self._load_rating(lib_id, lambda r: self._set_rating_loaded(lib_id, r))
                 self._build_library_detail()
                 self.page.update()
@@ -250,7 +252,7 @@ class LibrariesPage:
         )
 
     def _create_library_book_card(self, book, is_owner: bool) -> ft.Control:
-        cover = getattr(book, "cover", "") or "assets/logo.png"
+        cover = getattr(book, "cover", "") or "assets/logo.svg"
         return ft.Container(
             content=ft.Row([
                 ft.Container(
@@ -376,8 +378,8 @@ class LibrariesPage:
         def _do():
             try:
                 from src.core.firebase_client import firebase_client
-                new_rating = firebase_client.remove_library_rating(lib_id) or {}
-                self._current_rating = new_rating
+                new_rating = firebase_client.remove_library_rating(lib_id)
+                self._current_rating = new_rating if isinstance(new_rating, dict) else {}
                 self._rebuild_list_view()
                 if self._current_lib is not None:
                     self._build_library_detail()

@@ -27,7 +27,7 @@ class AboutPage:
                 ft.Container(
                     content=ft.Column([
                         ft.Image(
-                            src="assets/logo.jpg" if self.page.theme_mode == ft.ThemeMode.LIGHT else "assets/logo.jpg",
+                            src="assets/logo.svg",
                             width=120,
                             height=120,
                             fit=ft.ImageFit.CONTAIN,

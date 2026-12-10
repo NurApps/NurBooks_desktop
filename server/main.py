@@ -56,7 +56,7 @@ ADMIN_KEY = os.environ.get("NURBOOKS_ADMIN_KEY", "")
 # Альтернатива ключу: Firebase custom claim "admin" или список uid через запятую.
 ADMIN_UIDS = {u.strip() for u in os.environ.get("NURBOOKS_ADMIN_UIDS", "").split(",") if u.strip()}
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024)))
-APP_VERSION = "1.4.0 Beta"
+APP_VERSION = "1.5.0 Beta"
 
 # Отключаем цветной логгер uvicorn (глючит на Render без TTY)
 import logging  # noqa: E402
@@ -74,6 +74,36 @@ app = FastAPI(
     version=APP_VERSION,
     description="Электронная исламская библиотека от NurApps.",
 )
+
+
+class BodySizeLimitMiddleware:
+    """Ограничивает тело запроса даже без Content-Length (chunked).
+
+    Content-Length можно не прислать, поэтому проверка одного заголовка в
+    api_key_guard недостаточна: считаем реально прочитанные байты.
+    """
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    raise HTTPException(413, "Request body too large")
+            return message
+
+        await self.app(scope, limited_receive, send)
 
 
 def _secure_compare(a: str, b: str) -> bool:
@@ -104,6 +134,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Ограничение размера тела запроса (в т.ч. chunked без Content-Length).
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
 
 # Rate limit: настраивается через RATE_LIMIT_MAX / RATE_LIMIT_WINDOW.
 # TRUST_FORWARDED_FOR=1 включайте только за доверенным прокси (Render).
@@ -558,9 +591,9 @@ def log_event(data: AnalyticsEventCreate, authorization: str = Header("")):
 
 
 @app.get("/analytics/history")
-def get_history(authorization: str = Header("")):
+def get_history(limit: int = Query(50, ge=1, le=200), authorization: str = Header("")):
     require_firebase()
-    return fb.get_reading_history(require_uid(authorization))
+    return fb.get_reading_history(require_uid(authorization), limit)
 
 
 @app.get("/analytics/books/{book_id}")

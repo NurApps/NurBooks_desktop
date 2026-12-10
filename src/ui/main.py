@@ -105,8 +105,8 @@ class NurBooksApp:
             animate_position=ft.animation.Animation(300, ft.AnimationCurve.EASE_IN_OUT)
         )
 
-        # Инициализация начальной страницы (синхронно, page.add ещё не вызван)
-        self._build_catalog_page()
+        # Начальная страница строится после page.add(): сначала окно с лоадером,
+        # потом каталог в фоне (не блокируем первый кадр сетевыми запросами).
 
         # Создание основного макета
         self.page.add(
@@ -140,6 +140,8 @@ class NurBooksApp:
             ], expand=True)
         )
 
+        self._show_catalog_page()
+
         # Автопроверка обновлений
         if getattr(self.settings, "auto_update", False):
             self._check_updates_background()
@@ -169,8 +171,11 @@ class NurBooksApp:
         threading.Thread(target=_bg, daemon=True).start()
 
     def _open_updates_settings(self):
-        """Открывает страницу настроек."""
+        """Открывает настройки и сразу проверяет обновления."""
         self._show_settings_page()
+        settings_page = getattr(self, "_settings_page", None)
+        if settings_page:
+            settings_page.check_updates()
 
     def _on_window_event(self, e):
         """Обработчик событий окна - очищает временные файлы при закрытии"""
@@ -221,7 +226,7 @@ class NurBooksApp:
                 # Логотип и название
                 ft.Row([
                     ft.Image(
-                        src="assets/logo.ico" if self.page.theme_mode == ft.ThemeMode.LIGHT else "assets/logo.ico",
+                        src="assets/logo.svg",
                         width=40,
                         height=40,
                         fit=ft.ImageFit.CONTAIN,
@@ -715,6 +720,7 @@ class NurBooksApp:
             page=self.page,
             notification_manager=self.notification_manager
         )
+        self._settings_page = settings_page
         self.main_content.content = settings_page.build()
         self.current_page = "settings"
         if update_ui:
@@ -1017,7 +1023,7 @@ class NurBooksApp:
             content=ft.Column([
                 ft.Stack([
                     ft.Container(bgcolor=ft.colors.GREY_300, width=150, height=200, border_radius=5),
-                    ft.Image(src=book.cover if book.cover else "assets/logo.png",
+                    ft.Image(src=book.cover if book.cover else "assets/logo.svg",
                              width=150, height=200, fit=ft.ImageFit.COVER, border_radius=ft.border_radius.all(5)),
                 ]),
                 ft.Text(book.title, size=14, weight=ft.FontWeight.BOLD,

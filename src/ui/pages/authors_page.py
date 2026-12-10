@@ -12,8 +12,10 @@ class AuthorsPage:
         self.content = self._create_content()
 
     def _create_author_card(self, author: Author) -> ft.Control:
-        bio_text = author.bio[:150] + "..." if len(author.bio) > 150 else author.bio
+        bio = author.bio or ""
+        bio_text = bio[:150] + "..." if len(bio) > 150 else bio
         bio_text = bio_text if bio_text != "null" else ""
+        books_count = len(author.books or [])
 
         return ft.Container(
             content=ft.Column([
@@ -25,7 +27,7 @@ class AuthorsPage:
                     padding=5, bgcolor=ft.colors.SURFACE_VARIANT, border_radius=5,
                 ) if bio_text else ft.Container(height=0),
 
-                ft.Text(f"Книг: {len(author.books)}", size=12, color=ft.colors.GREY),
+                ft.Text(f"Книг: {books_count}", size=12, color=ft.colors.GREY),
 
                 ft.Container(
                     content=ft.TextButton("Просмотреть книги",

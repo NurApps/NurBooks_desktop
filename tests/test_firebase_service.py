@@ -83,6 +83,9 @@ class FakeQuery:
             elif op == "<=":
                 if v is None or not (v <= value):
                     return False
+            elif op == "in":
+                if v not in value:
+                    return False
         return True
 
     def stream(self):

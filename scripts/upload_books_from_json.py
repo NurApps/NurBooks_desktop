@@ -23,15 +23,13 @@ def load_and_upload():
     print()
 
     # Проверяем файлы
-    if not os.path.exists('serviceAccountKey.json'):
+    sa_path = 'serviceAccountKey.json'
+    if not os.path.exists(sa_path):
         from src.config import BASE_PATH
         sa_path = os.path.join(BASE_PATH, 'serviceAccountKey.json')
         if not os.path.exists(sa_path):
             print("[ERR] serviceAccountKey.json не найден!")
             return
-        sa_path = 'serviceAccountKey.json'
-    else:
-        sa_path = 'serviceAccountKey.json'
 
     if not os.path.exists('books_export.json'):
         print("[ERR] books_export.json не найден!")

@@ -2,6 +2,8 @@
 .env
 serviceAccount.json
 serviceAccountKey.json
+# Генерируется при сборке (значения из GitHub Secrets)
+src/build_env.py
 
 # Локальные инструменты
 .kilo/

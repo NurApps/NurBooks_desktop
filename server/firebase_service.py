@@ -395,15 +395,32 @@ def log_event(event_type: str, book_id: int, metadata: dict = None, uid: str = "
 
 
 def get_reading_history(uid: str, limit: int = 50) -> list:
-    """Последние события чтения пользователя (с данными книги)."""
+    """Последние события чтения пользователя (с данными книги).
+
+    Фильтр по userId/eventType выполняется в Firestore, а не после limit() по
+    всей коллекции: иначе история одного пользователя терялась за событиями
+    других. Сортировка и обрезка до limit — после выборки.
+    """
+    try:
+        limit = max(1, min(int(limit or 50), 200))
+    except (TypeError, ValueError):
+        limit = 50
+
+    events = []
+    query = (
+        _firestore.collection("analytics_events")
+        .where("userId", "==", uid)
+        .where("eventType", "in", ["read", "read_open"])
+        # Ограничиваем объём чтения, не полагаясь на порядок коллекции.
+        .limit(min(max(limit * 5, 100), 1000))
+    )
+    for doc in query.stream():
+        events.append(doc.to_dict())
+
+    events.sort(key=lambda d: d.get("timestamp") or "", reverse=True)
+
     result = []
-    docs = _firestore.collection("analytics_events").order_by("timestamp", direction="DESCENDING").limit(limit).stream()
-    for doc in docs:
-        d = doc.to_dict()
-        if d.get("userId", "public") != uid:
-            continue
-        if d.get("eventType") not in ("read", "read_open"):
-            continue
+    for d in events[:limit]:
         book = book_doc(d.get("bookId"))
         if not book:
             continue

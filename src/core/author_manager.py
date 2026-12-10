@@ -10,6 +10,14 @@ class AuthorManager:
         self.data_path = DEFAULT_DATA_PATH
         self.authors_file_path = os.path.join(self.data_path, "authors.json")
 
+    @staticmethod
+    def _author_from_dict(data: dict) -> Author:
+        """Нормализует ответ сервера: bio/books могут прийти как null."""
+        data = dict(data or {})
+        data["bio"] = data.get("bio") or ""
+        data["books"] = data.get("books") or []
+        return Author(**data)
+
     def load_authors(self) -> list[Author]:
         """Загружает авторов. Сначала пробует API, затем локальный JSON"""
         try:
@@ -17,7 +25,7 @@ class AuthorManager:
             if firebase_client.is_initialized():
                 data = firebase_client.get_all_authors()
                 if data:
-                    authors = [Author(**a) for a in data]
+                    authors = [self._author_from_dict(a) for a in data]
                     self.save_authors_local(authors)
                     return authors
         except Exception:
@@ -32,7 +40,7 @@ class AuthorManager:
 
             with open(self.authors_file_path, encoding="utf-8") as f:
                 data = json.load(f)
-                return [Author(**author_data) for author_data in data]
+                return [self._author_from_dict(a) for a in data]
         except (FileNotFoundError, json.JSONDecodeError):
             return []
         except Exception as e:

@@ -253,6 +253,15 @@ class Database:
         return True
 
     def update_book_file_size(self, book_id: int, file_size: str) -> bool:
+        """Сохраняет размер файла книги в локальный кэш и на сервер."""
+        book = self._local.get_book_by_id(book_id)
+        if not book:
+            return False
+        book.file_size = file_size
+        self._local.upsert_book(book)
+        fb = self._fb()
+        if fb:
+            return fb.update_book(book)
         return True
 
     def increment_book_view_count(self, book_id: int) -> bool:
@@ -347,9 +356,16 @@ class Database:
         if fb:
             result = fb.get_all_reading_progress()
             if result:
+                # Ключи JSON приходят строками, а book.id в UI — int.
+                normalized = {}
                 for book_id, page in result.items():
-                    self._local.save_progress(book_id, page)
-                return result
+                    try:
+                        key = int(book_id)
+                    except (TypeError, ValueError):
+                        key = book_id
+                    normalized[key] = page
+                    self._local.save_progress(key, page)
+                return normalized
         return self._local.get_all_progress()
 
     def get_book_by_pdf(self, pdf_path: str) -> Book | None:

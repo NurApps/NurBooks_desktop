@@ -5,6 +5,7 @@ from datetime import datetime
 
 import flet as ft
 
+from src.config import BASE_PATH, DEFAULT_DATA_PATH
 from src.core.database import Database
 from src.core.downloader import Downloader
 from src.core.models import Book
@@ -23,9 +24,14 @@ class MyLibraryPage:
         self.on_read_book = on_read_book
         self._search_timer = None
         self.search_query = ""
+        # Вкладки статистики/рейтинга не пересоздаются при каждом поиске:
+        # иначе каждый ввод запускал новые сетевые потоки.
+        self._stats_container = None
+        self._leaderboard_container = None
 
         self.downloaded_books: list[str] = []
         self.saved_books: list[str] = []
+        self._saved_books_file = os.path.join(DEFAULT_DATA_PATH, "saved_books.json")
         self.favorite_books: list[str] = []
         self.bookmarks = []
 
@@ -44,7 +50,7 @@ class MyLibraryPage:
         self.downloaded_books = self.downloader.get_downloaded_books()
         # Загрузка сохраненных книг из файла
         try:
-            with open("data/saved_books.json") as f:
+            with open(self._saved_books_file, encoding="utf-8") as f:
                 self.saved_books = json.load(f)
         except FileNotFoundError:
             self.saved_books = []
@@ -68,8 +74,9 @@ class MyLibraryPage:
     def _save_saved_books(self):
         """Сохраняет список сохраненных книг"""
         try:
-            with open("data/saved_books.json", "w") as f:
-                json.dump(self.saved_books, f)
+            os.makedirs(DEFAULT_DATA_PATH, exist_ok=True)
+            with open(self._saved_books_file, "w", encoding="utf-8") as f:
+                json.dump(self.saved_books, f, ensure_ascii=False, indent=2)
         except Exception as e:
             print(f"Ошибка сохранения: {e}")
 
@@ -177,7 +184,7 @@ class MyLibraryPage:
             title=ft.Text(book.title, text_align=ft.TextAlign.CENTER),
             content=ft.Column([
                 ft.Image(
-                    src=book.cover if book.cover and book.cover.startswith(("http://", "https://")) else "assets/logo.png",
+                    src=book.cover if book.cover and book.cover.startswith(("http://", "https://")) else "assets/logo.svg",
                     width=100, height=150, fit=ft.ImageFit.COVER, border_radius=5,
                 ) if book.cover else ft.Container(height=10),
                 ft.Text(f"Автор: {book.author}", text_align=ft.TextAlign.CENTER),
@@ -644,6 +651,8 @@ class MyLibraryPage:
 
     def _create_statistics_tab(self) -> ft.Control:
         """Вкладка с личной статистикой чтения."""
+        if self._stats_container is not None:
+            return self._stats_container
         self._stats_container = ft.Container(
             content=ft.Row([ft.ProgressRing(width=24, height=24), ft.Text("Загрузка статистики...", size=14, color=ft.colors.GREY)],
                            spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -743,6 +752,8 @@ class MyLibraryPage:
 
     def _create_leaderboard_tab(self) -> ft.Control:
         """Вкладка с рейтингом читателей (как Duolingo)."""
+        if self._leaderboard_container is not None:
+            return self._leaderboard_container
         self._leaderboard_container = ft.Container(
             content=ft.Row([ft.ProgressRing(width=24, height=24), ft.Text("Загрузка рейтинга...", size=14, color=ft.colors.GREY)],
                            spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
@@ -1034,7 +1045,7 @@ class MyLibraryPage:
 
         if not is_downloaded or not filepath:
             # Ищем вручную
-            base_path = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+            base_path = BASE_PATH
             possible_paths = []
 
             nurbooks_path = os.path.join(os.path.expanduser("~/Downloads"), "downloads-nurbooks")

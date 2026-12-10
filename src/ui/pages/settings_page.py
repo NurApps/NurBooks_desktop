@@ -6,7 +6,7 @@ from src.config import APP_VERSION, NURBOOKS_DOWNLOADS_PATH
 from src.core.models import UserSettings
 from src.core.notifications import NotificationManager
 from src.core.storage import Storage
-from src.core.utils import open_in_system
+from src.core.utils import format_file_size, open_in_system, safe_filename
 
 
 class SettingsPage:
@@ -280,7 +280,7 @@ class SettingsPage:
                                 ft.Row(
                                     [
                                         ft.Text("Размер кэша обложек:"),
-                                        ft.Text("5.2 MB", weight=ft.FontWeight.BOLD),
+                                        ft.Text(self._get_cache_size(), weight=ft.FontWeight.BOLD),
                                         ft.Container(expand=True),
                                         ft.TextButton(
                                             "Очистить кэш",
@@ -366,6 +366,10 @@ class SettingsPage:
             expand=True,
         )
 
+    def check_updates(self):
+        """Публичный запуск проверки обновлений (например, из уведомления)."""
+        self._on_check_updates(None)
+
     def _on_check_updates(self, e):
         """Проверяет обновления на GitHub."""
         from src.config import APP_VERSION as CURR_VER
@@ -396,8 +400,9 @@ class SettingsPage:
                 )
                 self.page.open(dlg)
             elif info:
-                self._update_status_text.value = f"Новая версия: {info.version}"
-                self._update_status_text.color = ft.colors.GREEN
+                # info.version не новее установленной (например, релиз старше беты).
+                self._update_status_text.value = f"У вас актуальная версия (последний релиз: {info.version})"
+                self._update_status_text.color = ft.colors.GREY_700
                 self.page.update()
             else:
                 self._update_status_text.value = "У вас актуальная версия"
@@ -429,11 +434,15 @@ class SettingsPage:
 
         def _dl():
             try:
-                dest = os.path.join(tempfile.gettempdir(), f"NurBooks_{info.version}.exe")
+                dest = os.path.join(
+                    tempfile.gettempdir(),
+                    safe_filename(f"NurBooks_{info.version}.exe") or "NurBooks_update.exe",
+                )
                 download_update(info.download_url, dest, expected_sha256=info.sha256)
-                self._update_status_text.value = "Скачано! Запуск..."
+                self._update_status_text.value = "Скачано! Установка..."
                 self.page.update()
-                apply_update(dest)
+                from src.ui.pages.pdf_reader import on_app_exit
+                apply_update(dest, is_installer=info.is_installer, on_exit=on_app_exit)
             except Exception as ex:
                 self._update_status_text.value = f"Ошибка: {ex}"
                 self.page.update()
@@ -444,17 +453,23 @@ class SettingsPage:
         """Получает размер скачанных файлов"""
         try:
             total_size = 0
-            for dirpath, dirnames, filenames in os.walk("downloads"):
+            download_path = self.storage.resolve_download_path(self.settings.default_path)
+            for dirpath, dirnames, filenames in os.walk(download_path):
                 for filename in filenames:
                     filepath = os.path.join(dirpath, filename)
                     total_size += os.path.getsize(filepath)
+            return format_file_size(total_size)
+        except Exception:
+            return "Неизвестно"
 
-            if total_size < 1024:
-                return f"{total_size} B"
-            elif total_size < 1024 * 1024:
-                return f"{total_size / 1024:.1f} KB"
-            else:
-                return f"{total_size / (1024 * 1024):.1f} MB"
+    def _get_cache_size(self) -> str:
+        """Размер кэша обложек в data/thumbnails."""
+        try:
+            total_size = 0
+            for dirpath, _, filenames in os.walk(os.path.join("data", "thumbnails")):
+                for filename in filenames:
+                    total_size += os.path.getsize(os.path.join(dirpath, filename))
+            return format_file_size(total_size)
         except Exception:
             return "Неизвестно"
 
@@ -524,7 +539,7 @@ class SettingsPage:
     def _on_show_folder(self, e):
         """Показать папку со скачанными файлами"""
         try:
-            download_path = self.settings.default_path
+            download_path = self.storage.resolve_download_path(self.settings.default_path)
             open_in_system(download_path)
         except Exception:
             pass
@@ -672,6 +687,8 @@ class SettingsPage:
             self.sound_notifications_switch.value = self.settings.sound_notifications
             self.update_notifications_switch.value = self.settings.update_notifications
             self.background_notifications_switch.value = self.settings.background_notifications
+            self.auto_update_switch.value = self.settings.auto_update
+            self.beta_updates_switch.value = self.settings.beta_updates
 
             self.page.theme_mode = ft.ThemeMode.LIGHT
 
@@ -731,7 +748,7 @@ class SettingsPage:
             ),
             actions=[
                 ft.TextButton("Отмена", on_click=lambda _: self.page.close(dlg)),
-                ft.ElevatedButton("Войти", icon=ft.icons.LOGIN, on_click=lambda _: self._on_login_submit(dlg)),
+                ft.ElevatedButton("Войти", icon=ft.icons.LOGIN, on_click=lambda _: self._on_login_submit(dlg=dlg)),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
@@ -764,6 +781,11 @@ class SettingsPage:
                 uid = firebase_client.sign_in_with_nickname(email, password)
             if uid:
                 favorites.load()
+                try:
+                    from src.core.wishlist import wishlist
+                    wishlist.load()
+                except Exception:
+                    pass
             self._login_progress.visible = False
             if uid:
                 self._login_status_text.value = "Успешный вход!"
@@ -811,7 +833,7 @@ class SettingsPage:
                 ft.TextButton("Отмена", on_click=lambda _: self.page.close(dlg)),
                 ft.ElevatedButton(
                     "Зарегистрироваться", icon=ft.icons.APP_REGISTRATION,
-                    on_click=lambda _: self._on_register_submit(dlg),
+                    on_click=lambda _: self._on_register_submit(dlg=dlg),
                 ),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
@@ -827,6 +849,12 @@ class SettingsPage:
 
         if not nickname or not password:
             self._register_status_text.value = "Введите ник и пароль"
+            self._register_status_text.color = ft.colors.ERROR
+            self.page.update()
+            return
+        from src.core.firebase_client import is_valid_nickname
+        if not is_valid_nickname(nickname):
+            self._register_status_text.value = "Ник: 2–32 символа (буквы, цифры, пробел, _ . -)"
             self._register_status_text.color = ft.colors.ERROR
             self.page.update()
             return
@@ -846,6 +874,13 @@ class SettingsPage:
             uid = firebase_client.register_with_nickname(nickname, password)
             self._register_progress.visible = False
             if uid:
+                try:
+                    from src.core.favorites import favorites
+                    from src.core.wishlist import wishlist
+                    favorites.load()
+                    wishlist.load()
+                except Exception:
+                    pass
                 self._register_status_text.value = "Аккаунт создан!"
                 self._register_status_text.color = ft.colors.GREEN
                 self._update_account_section()
@@ -869,8 +904,10 @@ class SettingsPage:
         """Выход из аккаунта."""
         from src.core.favorites import favorites
         from src.core.firebase_client import firebase_client
+        from src.core.wishlist import wishlist
         firebase_client.sign_out()
         favorites.load()
+        wishlist.load()
         self._update_account_section()
         self.page.update()
         if self.notification_manager:

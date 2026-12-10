@@ -250,7 +250,7 @@ def test_analytics_event_scoped_by_user(monkeypatch):
 def test_analytics_history(monkeypatch):
     monkeypatch.setattr(fb, "is_ready", lambda: True)
     monkeypatch.setattr(fb, "verify_token", lambda t: "user-3")
-    monkeypatch.setattr(fb, "get_reading_history", lambda uid: [{"bookId": 4}])
+    monkeypatch.setattr(fb, "get_reading_history", lambda uid, limit=50: [{"bookId": 4}])
     r = client.get("/analytics/history", headers={"Authorization": "Bearer t"})
     assert r.status_code == 200
     assert r.json() == [{"bookId": 4}]
@@ -451,3 +451,32 @@ def test_library_rating_delete(monkeypatch):
     r = client.delete("/libraries/lib1/rating", headers={"Authorization": "Bearer t"})
     assert r.status_code == 200
     assert r.json()["myRating"] is None
+
+def test_body_size_limit_middleware_counts_chunked_body():
+    import asyncio
+
+    import pytest
+
+    captured = {}
+
+    async def app(scope, receive, send):
+        captured["receive"] = receive
+
+    middleware = main.BodySizeLimitMiddleware(app, max_bytes=10)
+    chunks = [
+        {"type": "http.request", "body": b"123456", "more_body": True},
+        {"type": "http.request", "body": b"123456", "more_body": False},
+    ]
+
+    async def receive():
+        return chunks.pop(0)
+
+    async def scenario():
+        await middleware({"type": "http"}, receive, lambda message: None)
+        first = await captured["receive"]()
+        assert first["body"] == b"123456"
+        with pytest.raises(main.HTTPException) as exc:
+            await captured["receive"]()
+        assert exc.value.status_code == 413
+
+    asyncio.run(scenario())

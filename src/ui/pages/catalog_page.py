@@ -56,7 +56,7 @@ class CatalogPage:
                                 border_radius=5,
                             ),
                             ft.Image(
-                                src=book.cover if book.cover else "assets/logo.png",
+                                src=book.cover if book.cover else "assets/logo.svg",
                                 width=150, height=200,
                                 fit=ft.ImageFit.COVER,
                                 border_radius=ft.border_radius.all(5),
@@ -130,7 +130,7 @@ class CatalogPage:
                 content=ft.Column([
                     ft.Container(
                         content=ft.Image(
-                            src=book.cover if book.cover else "assets/logo.png",
+                            src=book.cover if book.cover else "assets/logo.svg",
                             width=100, height=140,
                             fit=ft.ImageFit.COVER,
                             border_radius=ft.border_radius.all(8),

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import queue
 import threading
 import time
 
@@ -47,6 +48,9 @@ class Storage:
         self._books_cache = None
         self._authors_cache = None
         self._thumbnail_cache = {}
+        self._thumbnail_queue = queue.Queue()
+        self._thumbnail_worker_started = False
+        self._thumbnail_lock = threading.Lock()
         self._last_load_time = 0
         self._cache_ttl = 30  # секунд — принудительно обновляем раз в 30 сек
         self._initialized = True
@@ -144,10 +148,31 @@ class Storage:
     def invalidate_books_cache(self):
         """Сбрасывает кэш книг"""
         self._books_cache = None
+        self._thumbnail_cache.clear()
+
+    def _start_thumbnail_worker(self):
+        with self._thumbnail_lock:
+            if self._thumbnail_worker_started:
+                return
+            self._thumbnail_worker_started = True
+        threading.Thread(target=self._thumbnail_worker, daemon=True).start()
+
+    def _thumbnail_worker(self):
+        """Фоновая загрузка обложек, чтобы не блокировать старт приложения."""
+        while True:
+            url, path = self._thumbnail_queue.get()
+            try:
+                if not os.path.exists(path):
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    download_to_file(url, path, timeout=30, max_bytes=10 * 1024 * 1024)
+            except Exception as e:
+                print(f"Ошибка фонового скачивания обложки: {e}")
+            finally:
+                self._thumbnail_queue.task_done()
 
     def find_thumbnail_for_book(self, book: Book) -> str | None:
-        """Находит/скачивает обложку для книги (с кэшированием)"""
-        cache_key = id(book)
+        """Находит обложку для книги (без блокирующего скачивания)."""
+        cache_key = (book.id, book.cover)
         if cache_key in self._thumbnail_cache:
             return self._thumbnail_cache[cache_key]
 
@@ -168,7 +193,8 @@ class Storage:
         thumbs_dir = os.path.join(self.data_path, "thumbnails")
         thumbs_path = safe_path_within(thumbs_dir, filename)
 
-        # 3. URL — скачиваем и сохраняем локально (только https)
+        # 3. URL: уже закэшированную обложку берём с диска, иначе отдаём URL
+        #    сразу (Flet скачает сам), а в кэш кладём в фоновом потоке.
         if book.cover.startswith("https://"):
             raw_url = book.cover.replace("/blob/", "/raw/") if "github.com" in book.cover else book.cover
 
@@ -176,16 +202,10 @@ class Storage:
                 self._thumbnail_cache[cache_key] = thumbs_path
                 return thumbs_path
 
-            try:
-                os.makedirs(thumbs_dir, exist_ok=True)
-                download_to_file(raw_url, thumbs_path, timeout=30, max_bytes=10 * 1024 * 1024)
-                self._thumbnail_cache[cache_key] = thumbs_path
-                return thumbs_path
-            except Exception as e:
-                print(f"Ошибка скачивания обложки: {e}")
-                # fallback — возвращаем https URL, Flet скачает сам
-                self._thumbnail_cache[cache_key] = raw_url
-                return raw_url
+            self._thumbnail_cache[cache_key] = raw_url
+            self._start_thumbnail_worker()
+            self._thumbnail_queue.put((raw_url, thumbs_path))
+            return raw_url
 
         # 4. Существующий путь в data/thumbnails/ (если не URL)
         if os.path.exists(thumbs_path):
@@ -227,7 +247,7 @@ class Storage:
         if self.author_manager:
             self.author_manager.save_authors(authors)
 
-    def _resolve_download_path(self, path: str) -> str:
+    def resolve_download_path(self, path: str) -> str:
         """Разрешает путь загрузки: 'downloads' -> реальный путь в ~/Downloads/downloads-nurbooks"""
         if path == "downloads":
             return NURBOOKS_DOWNLOADS_PATH
@@ -245,7 +265,7 @@ class Storage:
             known_fields = UserSettings.__dataclass_fields__.keys()
             data = {k: v for k, v in data.items() if k in known_fields}
             settings = UserSettings(**data)
-            settings.default_path = self._resolve_download_path(settings.default_path)
+            settings.default_path = self.resolve_download_path(settings.default_path)
             return settings
         except FileNotFoundError:
             return UserSettings(default_path=NURBOOKS_DOWNLOADS_PATH)

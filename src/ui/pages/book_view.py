@@ -1,7 +1,9 @@
 import os
+import threading
 
 import flet as ft
 
+from src.config import DEFAULT_DATA_PATH, DEFAULT_PDFS_PATH, DEFAULT_SAVE_PATH
 from src.core.downloader import Downloader
 from src.core.logger import get_logger
 from src.core.models import Book
@@ -140,8 +142,7 @@ class BookViewPage:
                         possible_paths.append(os.path.join(nurbooks_path, f))
 
         # 2. Папка saved_books
-        base_path = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        saved_path = os.path.join(base_path, "saved_books")
+        saved_path = DEFAULT_SAVE_PATH
         if os.path.exists(saved_path):
             for f in os.listdir(saved_path):
                 if f.endswith('.pdf'):
@@ -149,7 +150,7 @@ class BookViewPage:
                         possible_paths.append(os.path.join(saved_path, f))
 
         # 3. Папка pdfs
-        pdfs_path = os.path.join(base_path, "pdfs")
+        pdfs_path = DEFAULT_PDFS_PATH
         if os.path.exists(pdfs_path):
             for f in os.listdir(pdfs_path):
                 if f.endswith('.pdf'):
@@ -243,7 +244,7 @@ class BookViewPage:
                                 # Обложка
                                 ft.Container(
                                     content=ft.Image(
-                                        src=self.book.cover if self.book.cover else "assets/logo.png",
+                                        src=self.book.cover if self.book.cover else "assets/logo.svg",
                                         width=300,
                                         height=400,
                                         fit=ft.ImageFit.COVER,
@@ -600,54 +601,68 @@ class BookViewPage:
             self.page.update()
             return
 
-        try:
-            filepath = self.downloader.download_book(self.book)
-            stats.increment_download_count(self.book.id)
-            self.book.download_count = getattr(self.book, "download_count", 0) + 1
+        if self.download_button:
+            self.download_button.disabled = True
+            self.download_button.content = ft.Row([
+                ft.ProgressRing(width=16, height=16),
+                ft.Text("Скачивание..."),
+            ])
+        self.page.update()
 
-            if self.notification_manager:
-                self.notification_manager.add_notification(
-                    title="Книга скачана",
-                    message=f"Книга '{self.book.title}' успешно скачана",
-                    type="success"
+        def _do_download():
+            try:
+                self.downloader.download_book(self.book)
+                stats.increment_download_count(self.book.id)
+                self.book.download_count = getattr(self.book, "download_count", 0) + 1
+
+                if self.notification_manager:
+                    self.notification_manager.add_notification(
+                        title="Книга скачана",
+                        message=f"Книга '{self.book.title}' успешно скачана",
+                        type="success"
+                    )
+
+                # Показать сообщение об успехе с кнопкой открытия папки
+                self.page.snack_bar = ft.SnackBar(
+                    content=ft.Row([
+                        ft.Icon(ft.icons.CHECK_CIRCLE, color=ft.colors.GREEN),
+                        ft.Text(f"Книга '{self.book.title}' успешно скачана", expand=True),
+                        ft.TextButton(
+                            "Открыть папку",
+                            on_click=lambda e: self._open_download_folder()
+                        ),
+                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                    action="OK",
+                    duration=5000
                 )
+                self.page.snack_bar.open = True
+                self.page.update()
 
-            # Показать сообщение об успехе с кнопкой открытия папки
-            self.page.snack_bar = ft.SnackBar(
-                content=ft.Row([
-                    ft.Icon(ft.icons.CHECK_CIRCLE, color=ft.colors.GREEN),
-                    ft.Text(f"Книга '{self.book.title}' успешно скачана", expand=True),
-                    ft.TextButton(
-                        "Открыть папку",
-                        on_click=lambda e: self._open_download_folder()
-                    ),
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                action="OK",
-                duration=5000
-            )
-            self.page.snack_bar.open = True
-            self.page.update()
+                # Обновляем видимость кнопки "Читать"
+                self._update_read_button_visibility(True)
 
-            # Обновляем видимость кнопки "Читать"
-            self._update_read_button_visibility(True)
+            except Exception as e:
+                if self.notification_manager:
+                    self.notification_manager.add_notification(
+                        title="Ошибка скачивания",
+                        message=str(e),
+                        type="error"
+                    )
 
-        except Exception as e:
-            if self.notification_manager:
-                self.notification_manager.add_notification(
-                    title="Ошибка скачивания",
-                    message=str(e),
-                    type="error"
+                self.page.snack_bar = ft.SnackBar(
+                    content=ft.Row([
+                        ft.Icon(ft.icons.ERROR, color=ft.colors.RED),
+                        ft.Text(f"Ошибка при скачивании: {str(e)}", expand=True),
+                    ]),
+                    bgcolor=ft.colors.ERROR_CONTAINER
                 )
+                self.page.snack_bar.open = True
+                self.page.update()
+            finally:
+                if self.download_button:
+                    self.download_button.disabled = False
 
-            self.page.snack_bar = ft.SnackBar(
-                content=ft.Row([
-                    ft.Icon(ft.icons.ERROR, color=ft.colors.RED),
-                    ft.Text(f"Ошибка при скачивании: {str(e)}", expand=True),
-                ]),
-                bgcolor=ft.colors.ERROR_CONTAINER
-            )
-            self.page.snack_bar.open = True
-            self.page.update()
+        threading.Thread(target=_do_download, daemon=True).start()
 
     def _update_read_button_visibility(self, is_downloaded: bool):
         """Единый primary CTA: Скачать книгу → Читать (без промежуточного Инфо)."""
@@ -717,7 +732,8 @@ class BookViewPage:
         # Сохраняем книгу в JSON файл
         try:
             import json
-            saved_books_file = "data/saved_books.json"
+            os.makedirs(DEFAULT_DATA_PATH, exist_ok=True)
+            saved_books_file = os.path.join(DEFAULT_DATA_PATH, "saved_books.json")
 
             # Загружаем существующие сохраненные книги
             saved_books = []

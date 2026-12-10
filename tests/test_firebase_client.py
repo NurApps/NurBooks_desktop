@@ -197,8 +197,29 @@ def test_get_reading_history(monkeypatch):
 
 def test_nickname_to_email():
     assert fc._nickname_to_email("Alice") == "alice@nurbooks.local"
-    assert fc._nickname_to_email("Алиса") == "user@nurbooks.local"
     assert fc._nickname_to_email("  Foo Bar  ") == "foo_bar@nurbooks.local"
+    # Кириллица транслитерируется + хэш, чтобы ники не сталкивались.
+    alice = fc._nickname_to_email("Алиса")
+    boris = fc._nickname_to_email("Борис")
+    assert alice.startswith("alisa_") and alice.endswith("@nurbooks.local")
+    assert boris.startswith("boris_") and boris.endswith("@nurbooks.local")
+    assert alice != boris
+    # Стабильность и регистронезависимость.
+    assert fc._nickname_to_email("алиса") == fc._nickname_to_email("Алиса")
+
+
+def test_legacy_nickname_to_email():
+    assert fc._legacy_nickname_to_email("Alice") == "alice@nurbooks.local"
+    assert fc._legacy_nickname_to_email("Алиса") == "user@nurbooks.local"
+
+
+def test_is_valid_nickname():
+    assert fc.is_valid_nickname("Алиса")
+    assert fc.is_valid_nickname("new user_1")
+    assert not fc.is_valid_nickname("")
+    assert not fc.is_valid_nickname("a")
+    assert not fc.is_valid_nickname("...")
+    assert not fc.is_valid_nickname("x" * 33)
 
 
 def test_nickname_from_email():
@@ -214,7 +235,7 @@ def test_sign_in_with_nickname(monkeypatch, tmp_path):
     })):
         uid = fc.firebase_client.sign_in_with_nickname("Alice", "secret")
     assert uid == "u-nick"
-    assert fc.firebase_client.get_current_user()["nickname"] == "alice"
+    assert fc.firebase_client.get_current_user()["nickname"] == "Alice"
 
 
 def test_register_user_creates_profile(monkeypatch, tmp_path):
@@ -232,4 +253,68 @@ def test_register_user_creates_profile(monkeypatch, tmp_path):
         uid = fc.firebase_client.register_with_nickname("New User", "secret")
     assert uid == "u-reg"
     assert calls["post"] == {"nickname": "New User"}
-    assert fc.firebase_client.get_current_user()["nickname"] == "new_user"
+    assert fc.firebase_client.get_current_user()["nickname"] == "New User"
+
+
+def test_register_rejects_invalid_nickname(monkeypatch, tmp_path):
+    monkeypatch.setattr(fc, "_AUTH_TOKEN_FILE", str(tmp_path / "auth.json"))
+    with patch.object(fc.urllib.request, "urlopen") as urlopen:
+        assert fc.firebase_client.register_with_nickname("...", "secret") is None
+    urlopen.assert_not_called()
+
+
+def test_failed_registration_keeps_existing_session(monkeypatch, tmp_path):
+    monkeypatch.setattr(fc, "_AUTH_TOKEN_FILE", str(tmp_path / "auth.json"))
+    with patch.object(fc.urllib.request, "urlopen", return_value=_fake_response({
+        "idToken": "tok-anon", "localId": "u-anon", "expiresIn": "3600",
+    })):
+        fc.firebase_client.sign_in_anonymous()
+
+    def failing_urlopen(req, timeout=10):
+        raise OSError("network down")
+
+    with patch.object(fc.urllib.request, "urlopen", side_effect=failing_urlopen):
+        uid = fc.firebase_client.register_with_nickname("Алиса", "secret1")
+
+    assert uid is None
+    assert fc.auth_session.uid == "u-anon"
+    assert fc.auth_session.token == "tok-anon"
+
+
+def test_sign_in_nickname_falls_back_to_legacy_email(monkeypatch, tmp_path):
+    monkeypatch.setattr(fc, "_AUTH_TOKEN_FILE", str(tmp_path / "auth.json"))
+    emails = []
+
+    def fake_urlopen(req, timeout=10):
+        emails.append(json.loads(req.data.decode())["email"])
+        if len(emails) == 1:
+            raise OSError("user not found")
+        return _fake_response({
+            "idToken": "tok-legacy", "localId": "u-legacy",
+            "email": "user@nurbooks.local", "expiresIn": "3600",
+        })
+
+    with patch.object(fc.urllib.request, "urlopen", side_effect=fake_urlopen):
+        uid = fc.firebase_client.sign_in_with_nickname("Алиса", "secret1")
+
+    assert uid == "u-legacy"
+    assert len(emails) == 2
+    assert emails[1] == "user@nurbooks.local"
+    assert fc.firebase_client.get_current_user()["nickname"] == "Алиса"
+
+
+def test_refresh_preserves_nickname(monkeypatch, tmp_path):
+    monkeypatch.setattr(fc, "_AUTH_TOKEN_FILE", str(tmp_path / "auth.json"))
+    with patch.object(fc.urllib.request, "urlopen", return_value=_fake_response({
+        "idToken": "tok", "localId": "u1", "refreshToken": "rt", "expiresIn": "3600",
+        "email": "alisa_1234@nurbooks.local",
+    })):
+        fc.firebase_client.sign_in_with_nickname("Алиса", "secret1")
+    fc.auth_session._expires_at = 0
+
+    with patch.object(fc.urllib.request, "urlopen", return_value=_fake_response({
+        "id_token": "new-tok", "user_id": "u1", "expires_in": "3600",
+    })):
+        fc.firebase_client.refresh_session()
+
+    assert fc.auth_session.nickname == "Алиса"

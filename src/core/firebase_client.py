@@ -2,10 +2,12 @@
 HTTP-клиент к NurBooks API Server (Firebase через сервер).
 Включает аутентификацию через Firebase Identity Toolkit (REST).
 """
+import hashlib
 import json
 import os
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from typing import Any
@@ -27,14 +29,62 @@ _IDENTITY_TOOLKIT_URL = "https://identitytoolkit.googleapis.com/v1/accounts"
 _SECURE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token"
 
 _NURBOOKS_EMAIL_DOMAIN = "nurbooks.local"
+_NICKNAME_RE = re.compile(r"^[\w .-]{2,32}$", re.UNICODE)
+
+# Транслитерация для ников, которые Firebase не примет как email (кириллица и т.п.).
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "",
+    "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    # украинский/белорусский/казахский
+    "і": "i", "ї": "yi", "є": "ye", "ґ": "g", "ў": "u", "қ": "q", "ғ": "gh",
+    "ң": "n", "ө": "o", "ұ": "u", "һ": "h", "ә": "a",
+}
+
+
+def _normalize_nickname(nickname: str) -> str:
+    return unicodedata.normalize("NFKC", str(nickname or "")).strip().lower()
+
+
+def _transliterate(text: str) -> str:
+    return "".join(_TRANSLIT.get(ch, ch) for ch in text)
+
+
+def is_valid_nickname(nickname: str) -> bool:
+    """Ник: 2–32 символа, буквы/цифры/пробел/_/./- и хотя бы одна буква или цифра."""
+    value = str(nickname or "").strip()
+    return bool(_NICKNAME_RE.match(value)) and any(ch.isalnum() for ch in value)
 
 
 def _nickname_to_email(nickname: str) -> str:
-    """Преобразует ник в локальную часть email (только a-z0-9_)."""
-    slug = nickname.strip().lower().replace(" ", "_")
+    """Стабильно и без коллизий преобразует ник в локальную часть email.
+
+    Чисто ASCII-ники остаются читаемыми (Alice → alice). Для остальных
+    (кириллица и т.п.) добавляется короткий хэш нормализованного ника, иначе
+    «Алиса», «Борис» и любой другой не-ASCII ник превращались бы в один
+    и тот же user@nurbooks.local.
+    """
+    norm = _normalize_nickname(nickname)
+    ascii_slug = re.sub(r"\s+", "_", norm)
+    ascii_slug = re.sub(r"[^a-z0-9_]", "", ascii_slug).strip("_")
+
+    slug = re.sub(r"\s+", "_", _transliterate(norm))
     slug = re.sub(r"[^a-z0-9_]", "", slug).strip("_")
-    if not slug:
-        slug = "user"
+
+    if slug and slug == ascii_slug:
+        local = slug
+    else:
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:8]
+        local = f"{slug or 'user'}_{digest}"
+    return f"{local}@{_NURBOOKS_EMAIL_DOMAIN}"
+
+
+def _legacy_nickname_to_email(nickname: str) -> str:
+    """Старая схема (до 1.5): нужна, чтобы уже созданные аккаунты могли войти."""
+    slug = str(nickname or "").strip().lower().replace(" ", "_")
+    slug = re.sub(r"[^a-z0-9_]", "", slug).strip("_") or "user"
     return f"{slug}@{_NURBOOKS_EMAIL_DOMAIN}"
 
 
@@ -128,6 +178,28 @@ class _AuthSession:
         self._nickname = None
         self._refresh_token = None
         self._expires_at = 0
+        self._save()
+
+    def snapshot(self) -> dict:
+        """Снимок сессии, чтобы восстановить её после неудачной операции."""
+        return {
+            "id_token": self._id_token,
+            "uid": self._uid,
+            "email": self._email,
+            "nickname": self._nickname,
+            "refresh_token": self._refresh_token,
+            "expires_at": self._expires_at,
+        }
+
+    def restore(self, data: dict):
+        if not data:
+            return
+        self._id_token = data.get("id_token")
+        self._uid = data.get("uid")
+        self._email = data.get("email")
+        self._nickname = data.get("nickname")
+        self._refresh_token = data.get("refresh_token")
+        self._expires_at = data.get("expires_at", 0)
         self._save()
 
 
@@ -527,8 +599,9 @@ class FirebaseClient:
         return data or {}
 
     def remove_library_rating(self, lib_id: str) -> dict:
-        data = _delete(f"/libraries/{lib_id}/rating")
-        return data or {}
+        _delete(f"/libraries/{lib_id}/rating")
+        # DELETE не возвращает рейтинг — перечитываем актуальное состояние.
+        return self.get_library_rating(lib_id)
 
     # ---- Reading History ----
 
@@ -561,6 +634,9 @@ class FirebaseClient:
         data = _auth_request("signUp", {"returnSecureToken": True})
         if not data or not data.get("idToken"):
             return None
+        if auth_session.email:
+            # Пока шёл запрос, пользователь успел войти или зарегистрироваться.
+            return auth_session.uid
         auth_session.set(
             id_token=data["idToken"],
             uid=data["localId"],
@@ -571,8 +647,8 @@ class FirebaseClient:
         logger.info(f"Анонимный вход: uid={auth_session.uid}")
         return auth_session.uid
 
-    def sign_in_with_email(self, email: str, password: str) -> str | None:
-        """Вход по email/паролю. Возвращает uid или None."""
+    def _sign_in_password(self, email: str, password: str) -> dict | None:
+        """signInWithPassword через Identity Toolkit."""
         data = _auth_request("signInWithPassword", {
             "email": email,
             "password": password,
@@ -580,45 +656,55 @@ class FirebaseClient:
         })
         if not data or not data.get("idToken"):
             return None
-        auth_session.set(
-            id_token=data["idToken"],
-            uid=data["localId"],
-            email=data.get("email", email),
-            expires_in=int(data.get("expiresIn", 3600)),
-            refresh_token=data.get("refreshToken"),
-            nickname=_nickname_from_email(data.get("email", email)),
+        return data
+
+    def sign_in_with_email(self, email: str, password: str) -> str | None:
+        """Вход по email/паролю. Возвращает uid или None."""
+        data = self._sign_in_password(email, password)
+        if not data:
+            return None
+        stored_nick = (
+            auth_session._nickname
+            if auth_session.email and auth_session.email.lower() == email.lower()
+            else None
         )
+        self._finalize_auth(data, data.get("email", email), nickname=stored_nick)
         logger.info(f"Вход по email: uid={auth_session.uid}")
         return auth_session.uid
 
     def sign_in_with_nickname(self, nickname: str, password: str) -> str | None:
         """Вход по нику и паролю (как по email с локальным доменом)."""
+        nickname = str(nickname or "").strip()
         email = _nickname_to_email(nickname)
-        data = _auth_request("signInWithPassword", {
-            "email": email,
-            "password": password,
-            "returnSecureToken": True,
-        })
-        if not data or not data.get("idToken"):
+        data = self._sign_in_password(email, password)
+        if not data:
+            # Аккаунты, созданные до 1.5, жили по старой схеме email.
+            legacy_email = _legacy_nickname_to_email(nickname)
+            if legacy_email != email:
+                data = self._sign_in_password(legacy_email, password)
+                if data:
+                    email = legacy_email
+        if not data:
             return None
-        auth_session.set(
-            id_token=data["idToken"],
-            uid=data["localId"],
-            email=data.get("email", email),
-            expires_in=int(data.get("expiresIn", 3600)),
-            refresh_token=data.get("refreshToken"),
-            nickname=_nickname_from_email(data.get("email", email)) or nickname.strip(),
-        )
+        self._finalize_auth(data, data.get("email", email), nickname=nickname or None)
         logger.info(f"Вход по нику: uid={auth_session.uid}")
         return auth_session.uid
 
     def register_with_nickname(self, nickname: str, password: str) -> str | None:
         """Регистрация по нику и паролю (сохраняет профиль на сервере)."""
+        nickname = str(nickname or "").strip()
+        if not is_valid_nickname(nickname):
+            logger.warning("Регистрация отклонена: некорректный ник")
+            return None
+        if len(password or "") < 6:
+            logger.warning("Регистрация отклонена: короткий пароль")
+            return None
         email = _nickname_to_email(nickname)
 
         # Если уже есть анонимная сессия — выходим из неё,
         # чтобы signUp создал новый аккаунт с email+password.
         # (accounts:update не устанавливает пароль, вход по паролю будет невозможен.)
+        previous_session = auth_session.snapshot() if auth_session.uid else None
         if auth_session.uid:
             auth_session.clear()
 
@@ -628,20 +714,22 @@ class FirebaseClient:
             "returnSecureToken": True,
         })
         if not data or not data.get("idToken"):
+            # Регистрация не удалась (ник занят, нет сети) — возвращаем прежнюю сессию.
+            auth_session.restore(previous_session)
             return None
-        self._finalize_auth(data, email)
-        self._save_user_profile(nickname.strip())
+        self._finalize_auth(data, email, nickname=nickname)
+        self._save_user_profile(nickname)
         logger.info(f"Регистрация: uid={auth_session.uid}")
         return auth_session.uid
 
-    def _finalize_auth(self, data: dict, email: str):
+    def _finalize_auth(self, data: dict, email: str, nickname: str | None = None):
         auth_session.set(
             id_token=data["idToken"],
             uid=data["localId"],
             email=data.get("email", email),
             expires_in=int(data.get("expiresIn", 3600)),
             refresh_token=data.get("refreshToken"),
-            nickname=_nickname_from_email(data.get("email", email)),
+            nickname=nickname or _nickname_from_email(data.get("email", email)),
         )
 
     def _save_user_profile(self, nickname: str):
@@ -669,6 +757,7 @@ class FirebaseClient:
                 email=auth_session.email,
                 expires_in=int(data.get("expires_in", 3600)),
                 refresh_token=refresh,
+                nickname=auth_session.nickname,
             )
             logger.info(f"Сессия обновлена: uid={auth_session.uid}")
             return auth_session.uid

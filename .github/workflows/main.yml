@@ -85,7 +85,10 @@ jobs:
     - name: Build Executable
       env:
         NURBOOKS_API_KEY: ${{ secrets.NURBOOKS_API_KEY }}
+        FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+        NURBOOKS_APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       run: |
+        python scripts/make_build_env.py
         flet pack src/ui/main.py --name "NurBooks" --icon "assets/logo.ico"
 
     - name: Package as nurbooks.zip
@@ -99,6 +102,13 @@ jobs:
       with:
         name: nurbooks-zip
         path: nurbooks.zip
+        retention-days: 1
+
+    - name: Upload standalone exe (for auto-update)
+      uses: actions/upload-artifact@v4
+      with:
+        name: nurbooks-exe
+        path: dist/NurBooks.exe
         retention-days: 1
 
   build-installer:
@@ -125,7 +135,10 @@ jobs:
     - name: Build app executable (flet pack)
       env:
         NURBOOKS_API_KEY: ${{ secrets.NURBOOKS_API_KEY }}
+        FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+        NURBOOKS_APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       run: |
+        python scripts/make_build_env.py
         flet pack src/ui/main.py --name "NurBooks" --icon "assets/logo.ico"
 
     - name: Install Inno Setup
@@ -133,7 +146,15 @@ jobs:
 
     - name: Build installer (Inno Setup)
       shell: cmd
-      run: '"%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" installer-nurbooks.iss'
+      env:
+        NURBOOKS_APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      run: |
+        if defined NURBOOKS_APP_VERSION (
+          set "VER=%NURBOOKS_APP_VERSION:~1%"
+          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DMyAppVersion=%VER% installer-nurbooks.iss
+        ) else (
+          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" installer-nurbooks.iss
+        )
 
     - name: Upload installer artifact
       uses: actions/upload-artifact@v4
@@ -155,6 +176,11 @@ jobs:
       with:
         name: nurbooks-zip
 
+    - name: Download standalone exe
+      uses: actions/download-artifact@v4
+      with:
+        name: nurbooks-exe
+
     - name: Download installer artifact
       uses: actions/download-artifact@v4
       with:
@@ -165,5 +191,9 @@ jobs:
       with:
         files: |
           nurbooks.zip
+          NurBooks.exe
           installer-nurbooks/**
         generate_release_notes: true
+        # Теги вида v1.5.0-beta.1 публикуются как prerelease.
+        prerelease: ${{ contains(github.ref_name, '-') }}
+        fail_on_unmatched_files: true

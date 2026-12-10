@@ -2,7 +2,10 @@
 ; Сборка: ISCC.exe installer-nurbooks.iss  (из корня репо, после flet pack)
 
 #define MyAppName "NurBooks"
-#define MyAppVersion "1.4.0"
+; Версия может быть переопределена при сборке: ISCC.exe /DMyAppVersion=1.5.0-beta.1
+#ifndef MyAppVersion
+#define MyAppVersion "1.5.0"
+#endif
 #define MyAppPublisher "NurApps"
 #define MyAppExeName "NurBooks.exe"
 
