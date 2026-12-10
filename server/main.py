@@ -56,7 +56,7 @@ ADMIN_KEY = os.environ.get("NURBOOKS_ADMIN_KEY", "")
 # Альтернатива ключу: Firebase custom claim "admin" или список uid через запятую.
 ADMIN_UIDS = {u.strip() for u in os.environ.get("NURBOOKS_ADMIN_UIDS", "").split(",") if u.strip()}
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024)))
-APP_VERSION = "1.5.0 Beta"
+APP_VERSION = "2.0.0 Beta"
 
 # Отключаем цветной логгер uvicorn (глючит на Render без TTY)
 import logging  # noqa: E402

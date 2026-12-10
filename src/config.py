@@ -59,7 +59,7 @@ API_KEY = os.environ.get("NURBOOKS_API_KEY", "")
 ADMIN_API_KEY = os.environ.get("NURBOOKS_ADMIN_KEY", "")
 
 APP_NAME = "NurBooks"
-APP_VERSION = os.environ.get("NURBOOKS_APP_VERSION") or "1.5.0 Beta"
+APP_VERSION = os.environ.get("NURBOOKS_APP_VERSION") or "2.0.0 Beta"
 APP_DESCRIPTION = "Электронная исламская библиотека от NurApps."
 DEVELOPERS = ["Salikh Suyundikov", "Daniyal Kislicky"]
 TESTERS = ["Mukhammad Odilov"]

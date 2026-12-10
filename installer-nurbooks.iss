@@ -2,7 +2,7 @@
 ; Сборка: ISCC.exe installer-nurbooks.iss  (из корня репо, после flet pack)
 
 #define MyAppName "NurBooks"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "NurApps"
 #define MyAppExeName "NurBooks.exe"
 
