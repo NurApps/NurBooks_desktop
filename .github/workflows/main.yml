@@ -144,17 +144,26 @@ jobs:
     - name: Install Inno Setup
       run: choco install innosetup -y --no-progress
 
-    - name: Build installer (Inno Setup)
-      shell: cmd
+    - name: Set installer version from tag
+      shell: pwsh
       env:
         NURBOOKS_APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       run: |
-        if defined NURBOOKS_APP_VERSION (
-          set "VER=%NURBOOKS_APP_VERSION:~1%"
-          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DMyAppVersion=%VER% installer-nurbooks.iss
-        ) else (
-          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" installer-nurbooks.iss
-        )
+        $ver = ''
+        if ($env:NURBOOKS_APP_VERSION) {
+          $ver = ($env:NURBOOKS_APP_VERSION -replace '^v', '') -split '-' | Select-Object -First 1
+        }
+        # Inno Setup AppVersion должен быть числовым: 1.5.0, без -beta.1
+        if ($ver -notmatch '^\d+(\.\d+)*$') { $ver = '1.5.0' }
+        $path = 'installer-nurbooks.iss'
+        $content = Get-Content $path -Raw
+        $content = $content -replace '#define MyAppVersion "[^"]*"', "#define MyAppVersion `"$ver`""
+        Set-Content -Path $path -Value $content -NoNewline
+        Write-Host "Installer version: $ver"
+
+    - name: Build installer (Inno Setup)
+      shell: cmd
+      run: '"%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" installer-nurbooks.iss'
 
     - name: Upload installer artifact
       uses: actions/upload-artifact@v4
