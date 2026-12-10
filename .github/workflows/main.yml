@@ -194,6 +194,7 @@ jobs:
       uses: actions/download-artifact@v4
       with:
         name: installer-nurbooks
+        path: installer
 
     - name: Create Release
       uses: softprops/action-gh-release@v2
@@ -201,7 +202,7 @@ jobs:
         files: |
           nurbooks.zip
           NurBooks.exe
-          installer-nurbooks/**
+          installer/**
         generate_release_notes: true
         # Теги вида v1.5.0-beta.1 публикуются как prerelease.
         prerelease: ${{ contains(github.ref_name, '-') }}
