@@ -13,6 +13,7 @@ from pathlib import Path
 
 OUTPUT_PATH = Path("src/build_env.py")
 ENV_KEYS = ("NURBOOKS_API_KEY", "FIREBASE_API_KEY")
+REQUIRED_FOR_RELEASE = ("NURBOOKS_API_KEY", "FIREBASE_API_KEY")
 
 
 def build_env(environ: dict) -> dict:
@@ -31,8 +32,22 @@ def build_env(environ: dict) -> dict:
     return data
 
 
+def missing_release_keys(environ: dict, data: dict) -> list:
+    """Ключи, без которых нельзя собрать релиз (только для сборок по тегу)."""
+    if not str(environ.get("NURBOOKS_APP_VERSION") or "").strip():
+        return []
+    return [key for key in REQUIRED_FOR_RELEASE if key not in data]
+
+
 def main():
-    data = build_env(dict(os.environ))
+    environ = dict(os.environ)
+    data = build_env(environ)
+    missing = missing_release_keys(environ, data)
+    if missing:
+        raise SystemExit(
+            "Не заданы секреты для релиза: " + ", ".join(missing)
+            + ". Добавьте их в GitHub Secrets (или .env для локальной сборки)."
+        )
     OUTPUT_PATH.write_text(
         "BUILD_ENV = " + json.dumps(data, ensure_ascii=False) + "\n",
         encoding="utf-8",
